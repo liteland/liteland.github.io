@@ -1,0 +1,93 @@
+name: Deploy Lite Website
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or SHA of liteland/lite to build'
+        required: false
+        default: 'dev'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out liteland/lite and submodules
+        uses: actions/checkout@v7
+        with:
+          repository: liteland/lite
+          ref: ${{ inputs.ref || 'dev' }}
+          path: src
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: src/igniter/.node-version
+
+      - name: Verify bootstrap seed SHA-256 matches bootstrap/seed.ts
+        working-directory: src
+        run: |
+          node -e '
+            import { createHash } from "node:crypto";
+            import { readFileSync } from "node:fs";
+            import { seed } from "./bootstrap/seed.ts";
+            const h = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
+            if (h("bootstrap/seeds/compiler.c") !== seed.cArtifactSha256) throw new Error("compiler.c SHA mismatch");
+            if (h("bootstrap/seeds/compiler.wasm") !== seed.wasmArtifactSha256) throw new Error("compiler.wasm SHA mismatch");
+            console.log("Verified bootstrap/seeds/compiler.{c,wasm} SHA-256.");
+          ' --input-type=module
+
+      - name: Install igniter dependencies
+        working-directory: src
+        run: npm ci --prefix igniter --silent
+
+      - name: Restore content-addressed Lite compiler and site caches
+        uses: actions/cache@v5
+        with:
+          path: |
+            src/dist/bootstrap
+            !src/dist/bootstrap/compiler.wasm
+            src/dist/compiler-cache
+            src/dist/tools
+            src/dist/cache
+          key: lite-pages-v5-${{ runner.os }}-${{ hashFiles('src/bootstrap/seed.ts', 'src/bootstrap/seeds/compiler.wasm', 'src/bootstrap/seeds/compiler.c', 'src/site/wasm-runtime.ts', 'src/lib/**', '!src/lib/tests/**', 'src/tools/src/**', 'src/site/src/**') }}
+          restore-keys: |
+            lite-pages-v5-${{ runner.os }}-
+
+      - name: Build public website
+        working-directory: src
+        run: ./site/build.ts
+
+      - name: Verify built website
+        working-directory: src
+        env:
+          LITE_SITE_PREBUILT: '1'
+        run: node --test --test-concurrency=1 --test-reporter=dot site/features.test.ts site/build.test.ts
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: src/dist/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
