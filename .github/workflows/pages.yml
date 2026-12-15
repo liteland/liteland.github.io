@@ -1,12 +1,14 @@
 name: Deploy Lite Website
 
 on:
+  repository_dispatch:
+    types: [lite-pages-deployed]
   workflow_dispatch:
     inputs:
       ref:
         description: 'Branch or SHA of liteland/lite to build'
         required: false
-        default: 'dev'
+        default: 'pages'
 
 permissions:
   contents: read
@@ -26,7 +28,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: liteland/lite
-          ref: ${{ inputs.ref || 'dev' }}
+          ref: ${{ github.event.client_payload.ref || inputs.ref || 'pages' }}
           path: src
           submodules: recursive
           token: ${{ secrets.SUBMODULES_TOKEN }}
